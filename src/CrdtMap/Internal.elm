@@ -1,8 +1,9 @@
-module Crdt.Internal exposing (..)
+module CrdtMap.Internal exposing (..)
 
 import Dict exposing (Dict)
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
+
 
 
 -- TYPES

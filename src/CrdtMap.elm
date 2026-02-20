@@ -1,4 +1,4 @@
-module Crdt exposing
+module CrdtMap exposing
     ( Doc, Value(..), Version
     , empty, withPeerId
     , get, getNested, getAll, keys
@@ -23,7 +23,7 @@ module Crdt exposing
 
 -}
 
-import Crdt.Internal as Internal
+import CrdtMap.Internal as Internal
 import Dict
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode

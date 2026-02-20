@@ -11,23 +11,23 @@ elm install mpizenberg/elm-crdt
 ## Quick start
 
 ```elm
-import Crdt exposing (Doc, Value(..))
+import CrdtMap exposing (Doc, Value(..))
 
 -- Create a document with a unique peer ID
 doc =
-    Crdt.empty "peer-1"
-        |> Crdt.set "users" "alice" (VString "online")
-        |> Crdt.set "users" "bob" (VString "away")
+    CrdtMap.empty "peer-1"
+        |> CrdtMap.set "users" "alice" (VString "online")
+        |> CrdtMap.set "users" "bob" (VString "away")
 
 -- Read
-Crdt.get "users" "alice" doc       -- Just (VString "online")
-Crdt.keys "users" doc              -- ["alice", "bob"]
-Crdt.getAll "users" doc            -- [("alice", VString "online"), ("bob", VString "away")]
+CrdtMap.get "users" "alice" doc       -- Just (VString "online")
+CrdtMap.keys "users" doc              -- ["alice", "bob"]
+CrdtMap.getAll "users" doc            -- [("alice", VString "online"), ("bob", VString "away")]
 
 -- Delete (writes a tombstone internally)
-doc2 = Crdt.delete "users" "bob" doc
-Crdt.get "users" "bob" doc2        -- Nothing
-Crdt.keys "users" doc2             -- ["alice"]
+doc2 = CrdtMap.delete "users" "bob" doc
+CrdtMap.get "users" "bob" doc2        -- Nothing
+CrdtMap.keys "users" doc2             -- ["alice"]
 ```
 
 ## Merging
@@ -36,16 +36,16 @@ Concurrent edits from different peers merge automatically. Conflicts are resolve
 
 ```elm
 local =
-    Crdt.empty "peer-1"
-        |> Crdt.set "users" "alice" (VString "online")
+    CrdtMap.empty "peer-1"
+        |> CrdtMap.set "users" "alice" (VString "online")
 
 remote =
-    Crdt.empty "peer-2"
-        |> Crdt.set "users" "bob" (VString "away")
+    CrdtMap.empty "peer-2"
+        |> CrdtMap.set "users" "bob" (VString "away")
 
-merged = Crdt.merge local remote
+merged = CrdtMap.merge local remote
 
-Crdt.keys "users" merged  -- ["alice", "bob"]
+CrdtMap.keys "users" merged  -- ["alice", "bob"]
 ```
 
 `merge` is commutative, associative, and idempotent.
@@ -57,14 +57,14 @@ Instead of sending full state, exchange only the entries the other peer hasn't s
 ```elm
 -- Peer A has some state, peer B has some state.
 -- B tells A its version:
-remoteVersion = Crdt.version peerBDoc
+remoteVersion = CrdtMap.version peerBDoc
 
 -- A computes a delta for B:
-delta = Crdt.encodeDelta remoteVersion peerADoc
+delta = CrdtMap.encodeDelta remoteVersion peerADoc
 
 -- Send `delta` over the network (it's a Json.Encode.Value).
 -- B applies it:
-case Crdt.applyDelta delta peerBDoc of
+case CrdtMap.applyDelta delta peerBDoc of
     Ok updatedDoc -> ...
     Err errorMsg -> ...
 ```
@@ -75,12 +75,12 @@ Save and restore full document state as JSON:
 
 ```elm
 -- Save
-json = Crdt.encodeSnapshot doc
+json = CrdtMap.encodeSnapshot doc
 
 -- Restore (use withPeerId to assign a fresh identity)
-case Json.Decode.decodeValue Crdt.decodeSnapshot json of
+case Json.Decode.decodeValue CrdtMap.decodeSnapshot json of
     Ok restored ->
-        restored |> Crdt.withPeerId "new-peer-id"
+        restored |> CrdtMap.withPeerId "new-peer-id"
 
     Err err ->
         ...
@@ -92,12 +92,12 @@ Store structured records as atomic values. LWW resolves on the entire nested map
 
 ```elm
 doc
-    |> Crdt.setNested "users" "alice"
+    |> CrdtMap.setNested "users" "alice"
         [ ( "name", VString "Alice" )
         , ( "age", VInt 30 )
         ]
 
-Crdt.getNested "users" "alice" doc
+CrdtMap.getNested "users" "alice" doc
 -- Just [("name", VString "Alice"), ("age", VInt 30)]
 ```
 
