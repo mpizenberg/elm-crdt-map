@@ -1,11 +1,11 @@
-# elm-crdt
+# elm-crdt-map
 
 Pure Elm [LWW-Map](https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type#LWW-Element-Set) CRDT Map with delta sync.
 
 ## Install
 
 ```
-elm install mpizenberg/elm-crdt
+elm install mpizenberg/elm-crdt-map
 ```
 
 ## Quick start

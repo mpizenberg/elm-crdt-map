@@ -1,6 +1,6 @@
 {
     "type": "package",
-    "name": "mpizenberg/elm-crdt",
+    "name": "mpizenberg/elm-crdt-map",
     "summary": "Pure Elm LWW-Map CRDT with delta sync",
     "license": "BSD-3-Clause",
     "version": "1.0.0",
