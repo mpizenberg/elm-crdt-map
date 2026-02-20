@@ -1,6 +1,6 @@
 # elm-crdt
 
-Pure Elm [LWW-Map](https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type#LWW-Element-Set) CRDT with delta sync. No ports, no JS interop — all map operations are synchronous pure functions.
+Pure Elm [LWW-Map](https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type#LWW-Element-Set) CRDT Map with delta sync.
 
 ## Install
 
