@@ -23,8 +23,7 @@ module CrdtMap exposing
 
 -}
 
-import CrdtMap.Internal as Internal
-import Dict
+import Dict exposing (Dict)
 import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
 
@@ -36,7 +35,7 @@ import Json.Encode as Encode
 {-| An opaque CRDT document containing one or more named LWW-Maps.
 -}
 type Doc
-    = Doc Internal.DocState
+    = Doc DocState
 
 
 {-| Values that can be stored in a CRDT map.
@@ -54,55 +53,73 @@ type Value
 Used for delta sync to determine which entries a remote peer has not yet seen.
 -}
 type Version
-    = Version Internal.VersionVector
+    = Version VersionVector
+
+
+type alias Entry =
+    { value : Value
+    , lamport : Int
+    , peerId : String
+    }
+
+
+type alias LwwMap =
+    Dict String Entry
+
+
+type alias VersionVector =
+    Dict String Int
+
+
+type alias DocState =
+    { peerId : String
+    , lamport : Int
+    , maps : Dict String LwwMap
+    , versionVector : VersionVector
+    }
 
 
 
--- INTERNAL CONVERSIONS
+-- INTERNAL HELPERS
 
 
-toInternalValue : Value -> Internal.Value
-toInternalValue value =
-    case value of
-        VString s ->
-            Internal.VString s
+dictUnionWith : (a -> a -> a) -> Dict comparable a -> Dict comparable a -> Dict comparable a
+dictUnionWith resolve left right =
+    Dict.foldl
+        (\key rVal acc ->
+            case Dict.get key acc of
+                Just lVal ->
+                    Dict.insert key (resolve lVal rVal) acc
 
-        VInt i ->
-            Internal.VInt i
-
-        VFloat f ->
-            Internal.VFloat f
-
-        VBool b ->
-            Internal.VBool b
-
-        VNull ->
-            Internal.VNull
-
-        VMap pairs ->
-            Internal.VMap (List.map (\( k, v ) -> ( k, toInternalValue v )) pairs)
+                Nothing ->
+                    Dict.insert key rVal acc
+        )
+        left
+        right
 
 
-fromInternalValue : Internal.Value -> Value
-fromInternalValue value =
-    case value of
-        Internal.VString s ->
-            VString s
+{-| Highest lamport wins; ties broken by highest peerId string.
+-}
+resolveConflict : Entry -> Entry -> Entry
+resolveConflict a b =
+    if
+        (a.lamport > b.lamport)
+            || (a.lamport == b.lamport && a.peerId >= b.peerId)
+    then
+        a
 
-        Internal.VInt i ->
-            VInt i
+    else
+        b
 
-        Internal.VFloat f ->
-            VFloat f
 
-        Internal.VBool b ->
-            VBool b
+mergeLwwMaps : LwwMap -> LwwMap -> LwwMap
+mergeLwwMaps =
+    dictUnionWith resolveConflict
 
-        Internal.VNull ->
-            VNull
 
-        Internal.VMap pairs ->
-            VMap (List.map (\( k, v ) -> ( k, fromInternalValue v )) pairs)
+maxVersionVector : VersionVector -> VersionVector -> VersionVector
+maxVersionVector =
+    dictUnionWith max
 
 
 
@@ -153,11 +170,11 @@ get mapName key (Doc state) =
         |> Maybe.andThen
             (\entry ->
                 case entry.value of
-                    Internal.VNull ->
+                    VNull ->
                         Nothing
 
                     v ->
-                        Just (fromInternalValue v)
+                        Just v
             )
 
 
@@ -190,16 +207,16 @@ getAll mapName (Doc state) =
         Nothing ->
             []
 
-        Just crdtMap ->
-            Dict.toList crdtMap
+        Just lwwMap ->
+            Dict.toList lwwMap
                 |> List.filterMap
                     (\( key, entry ) ->
                         case entry.value of
-                            Internal.VNull ->
+                            VNull ->
                                 Nothing
 
                             v ->
-                                Just ( key, fromInternalValue v )
+                                Just ( key, v )
                     )
 
 
@@ -215,12 +232,12 @@ keys mapName (Doc state) =
         Nothing ->
             []
 
-        Just crdtMap ->
-            Dict.toList crdtMap
+        Just lwwMap ->
+            Dict.toList lwwMap
                 |> List.filterMap
                     (\( key, entry ) ->
                         case entry.value of
-                            Internal.VNull ->
+                            VNull ->
                                 Nothing
 
                             _ ->
@@ -244,7 +261,7 @@ set mapName key value (Doc state) =
             state.lamport + 1
 
         entry =
-            { value = toInternalValue value
+            { value = value
             , lamport = newLamport
             , peerId = state.peerId
             }
@@ -303,21 +320,11 @@ The local document's peerId is preserved.
 -}
 merge : Doc -> Doc -> Doc
 merge (Doc stateA) (Doc stateB) =
-    let
-        mergedMaps =
-            Internal.dictUnionWith Internal.mergeCrdtMaps stateA.maps stateB.maps
-
-        mergedVV =
-            Internal.maxVersionVector stateA.versionVector stateB.versionVector
-
-        mergedLamport =
-            max stateA.lamport stateB.lamport
-    in
     Doc
         { peerId = stateA.peerId
-        , lamport = mergedLamport
-        , maps = mergedMaps
-        , versionVector = mergedVV
+        , lamport = max stateA.lamport stateB.lamport
+        , maps = dictUnionWith mergeLwwMaps stateA.maps stateB.maps
+        , versionVector = maxVersionVector stateA.versionVector stateB.versionVector
         }
 
 
@@ -336,14 +343,14 @@ version (Doc state) =
 -}
 encodeSnapshot : Doc -> Encode.Value
 encodeSnapshot (Doc state) =
-    Internal.encodeDocState state
+    encodeDocState state
 
 
 {-| Decode a document from a JSON snapshot.
 -}
 decodeSnapshot : Decoder Doc
 decodeSnapshot =
-    Internal.decodeDocState |> Decode.map Doc
+    decodeDocState |> Decode.map Doc
 
 
 {-| Encode only the entries that a remote peer has not yet seen,
@@ -356,25 +363,21 @@ based on the remote's version vector.
 encodeDelta : Version -> Doc -> Encode.Value
 encodeDelta (Version remoteVV) (Doc state) =
     let
-        filterMap : Internal.CrdtMap -> Internal.CrdtMap
-        filterMap crdtMap =
+        filterMap : LwwMap -> LwwMap
+        filterMap lwwMap =
             Dict.filter
                 (\_ entry ->
-                    let
-                        remoteClock =
-                            Dict.get entry.peerId remoteVV |> Maybe.withDefault 0
-                    in
-                    entry.lamport > remoteClock
+                    entry.lamport > (Dict.get entry.peerId remoteVV |> Maybe.withDefault 0)
                 )
-                crdtMap
+                lwwMap
 
         filteredMaps =
-            Dict.map (\_ crdtMap -> filterMap crdtMap) state.maps
-                |> Dict.filter (\_ crdtMap -> not (Dict.isEmpty crdtMap))
+            Dict.map (\_ lwwMap -> filterMap lwwMap) state.maps
+                |> Dict.filter (\_ lwwMap -> not (Dict.isEmpty lwwMap))
     in
     Encode.object
-        [ ( "maps", Internal.encodeMaps filteredMaps )
-        , ( "versionVector", Internal.encodeVersionVector state.versionVector )
+        [ ( "maps", encodeMaps filteredMaps )
+        , ( "versionVector", encodeVersionVector state.versionVector )
         , ( "lamport", Encode.int state.lamport )
         ]
 
@@ -392,8 +395,8 @@ applyDelta deltaJson (Doc state) =
     let
         deltaDecoder =
             Decode.map3 (\maps vv lamport -> { maps = maps, versionVector = vv, lamport = lamport })
-                (Decode.field "maps" Internal.decodeMaps)
-                (Decode.field "versionVector" Internal.decodeVersionVector)
+                (Decode.field "maps" decodeMaps)
+                (Decode.field "versionVector" decodeVersionVector)
                 (Decode.field "lamport" Decode.int)
     in
     case Decode.decodeValue deltaDecoder deltaJson of
@@ -401,21 +404,183 @@ applyDelta deltaJson (Doc state) =
             Err (Decode.errorToString err)
 
         Ok delta ->
-            let
-                mergedMaps =
-                    Internal.dictUnionWith Internal.mergeCrdtMaps state.maps delta.maps
-
-                mergedVV =
-                    Internal.maxVersionVector state.versionVector delta.versionVector
-
-                mergedLamport =
-                    max state.lamport delta.lamport
-            in
             Ok
                 (Doc
                     { peerId = state.peerId
-                    , lamport = mergedLamport
-                    , maps = mergedMaps
-                    , versionVector = mergedVV
+                    , lamport = max state.lamport delta.lamport
+                    , maps = dictUnionWith mergeLwwMaps state.maps delta.maps
+                    , versionVector = maxVersionVector state.versionVector delta.versionVector
                     }
                 )
+
+
+
+-- JSON ENCODERS/DECODERS
+
+
+encodeValue : Value -> Encode.Value
+encodeValue value =
+    case value of
+        VString s ->
+            Encode.object [ ( "type", Encode.string "string" ), ( "v", Encode.string s ) ]
+
+        VInt i ->
+            Encode.object [ ( "type", Encode.string "int" ), ( "v", Encode.int i ) ]
+
+        VFloat f ->
+            Encode.object [ ( "type", Encode.string "float" ), ( "v", Encode.float f ) ]
+
+        VBool b ->
+            Encode.object [ ( "type", Encode.string "bool" ), ( "v", Encode.bool b ) ]
+
+        VNull ->
+            Encode.object [ ( "type", Encode.string "null" ) ]
+
+        VMap pairs ->
+            Encode.object
+                [ ( "type", Encode.string "map" )
+                , ( "v", Encode.list encodePair pairs )
+                ]
+
+
+encodePair : ( String, Value ) -> Encode.Value
+encodePair ( k, v ) =
+    Encode.object [ ( "k", Encode.string k ), ( "v", encodeValue v ) ]
+
+
+decodeValue : Decoder Value
+decodeValue =
+    Decode.field "type" Decode.string
+        |> Decode.andThen
+            (\t ->
+                case t of
+                    "string" ->
+                        Decode.field "v" Decode.string |> Decode.map VString
+
+                    "int" ->
+                        Decode.field "v" Decode.int |> Decode.map VInt
+
+                    "float" ->
+                        Decode.field "v" Decode.float |> Decode.map VFloat
+
+                    "bool" ->
+                        Decode.field "v" Decode.bool |> Decode.map VBool
+
+                    "null" ->
+                        Decode.succeed VNull
+
+                    "map" ->
+                        Decode.field "v" (Decode.list decodePair) |> Decode.map VMap
+
+                    _ ->
+                        Decode.fail ("Unknown Value type: " ++ t)
+            )
+
+
+decodePair : Decoder ( String, Value )
+decodePair =
+    Decode.map2 Tuple.pair
+        (Decode.field "k" Decode.string)
+        (Decode.field "v" (Decode.lazy (\() -> decodeValue)))
+
+
+encodeEntry : Entry -> Encode.Value
+encodeEntry entry =
+    Encode.object
+        [ ( "value", encodeValue entry.value )
+        , ( "lamport", Encode.int entry.lamport )
+        , ( "peerId", Encode.string entry.peerId )
+        ]
+
+
+decodeEntry : Decoder Entry
+decodeEntry =
+    Decode.map3 Entry
+        (Decode.field "value" decodeValue)
+        (Decode.field "lamport" Decode.int)
+        (Decode.field "peerId" Decode.string)
+
+
+encodeLwwMap : LwwMap -> Encode.Value
+encodeLwwMap lwwMap =
+    Dict.toList lwwMap
+        |> Encode.list
+            (\( key, entry ) ->
+                Encode.object
+                    [ ( "key", Encode.string key )
+                    , ( "entry", encodeEntry entry )
+                    ]
+            )
+
+
+decodeLwwMap : Decoder LwwMap
+decodeLwwMap =
+    Decode.list
+        (Decode.map2 Tuple.pair
+            (Decode.field "key" Decode.string)
+            (Decode.field "entry" decodeEntry)
+        )
+        |> Decode.map Dict.fromList
+
+
+encodeMaps : Dict String LwwMap -> Encode.Value
+encodeMaps maps =
+    Dict.toList maps
+        |> Encode.list
+            (\( name, lwwMap ) ->
+                Encode.object
+                    [ ( "name", Encode.string name )
+                    , ( "map", encodeLwwMap lwwMap )
+                    ]
+            )
+
+
+decodeMaps : Decoder (Dict String LwwMap)
+decodeMaps =
+    Decode.list
+        (Decode.map2 Tuple.pair
+            (Decode.field "name" Decode.string)
+            (Decode.field "map" decodeLwwMap)
+        )
+        |> Decode.map Dict.fromList
+
+
+encodeVersionVector : VersionVector -> Encode.Value
+encodeVersionVector vv =
+    Dict.toList vv
+        |> Encode.list
+            (\( peer, clock ) ->
+                Encode.object
+                    [ ( "peer", Encode.string peer )
+                    , ( "clock", Encode.int clock )
+                    ]
+            )
+
+
+decodeVersionVector : Decoder VersionVector
+decodeVersionVector =
+    Decode.list
+        (Decode.map2 Tuple.pair
+            (Decode.field "peer" Decode.string)
+            (Decode.field "clock" Decode.int)
+        )
+        |> Decode.map Dict.fromList
+
+
+encodeDocState : DocState -> Encode.Value
+encodeDocState doc =
+    Encode.object
+        [ ( "peerId", Encode.string doc.peerId )
+        , ( "lamport", Encode.int doc.lamport )
+        , ( "maps", encodeMaps doc.maps )
+        , ( "versionVector", encodeVersionVector doc.versionVector )
+        ]
+
+
+decodeDocState : Decoder DocState
+decodeDocState =
+    Decode.map4 DocState
+        (Decode.field "peerId" Decode.string)
+        (Decode.field "lamport" Decode.int)
+        (Decode.field "maps" decodeMaps)
+        (Decode.field "versionVector" decodeVersionVector)
